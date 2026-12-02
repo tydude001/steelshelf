@@ -218,3 +218,38 @@ def test_search_route_keeps_the_sort_and_counts_the_matches(admin):
     body = admin.get("/?sort=label&q=nothing-like-it").text
     assert "<strong>0 of 3</strong>" in body
     assert 'class="bookcase"' in body and "Nothing on the shelf matches" in body
+
+
+# --- asks, sold prices, or both -------------------------------------------------------
+
+
+def test_history_basis_covers_every_point_not_only_today():
+    def v(item_id, source, at):
+        return {**fetch(item_id, 10.0, at), "id": item_id, "source": source, "n_listings": 9,
+                "matched": None}
+
+    asks = [v(1, "ebay_keyword", "2026-07-01 10:00:00")]
+    assert shelf.history_basis(asks, "USD") == "asks"
+    assert shelf.history_basis([v(1, "manual_sold", "2026-07-01 10:00:00")],
+                               "USD") == "sold prices"
+    # a sale that has aged out, then an ask: today's total is asks, the line is both
+    moved = [v(1, "manual_sold", "2025-01-01 10:00:00"), *asks]
+    assert shelf.history_basis(moved, "USD") == "asks and sold prices"
+    assert shelf.history_basis([], "USD") == "no prices yet"
+
+
+def test_side_column_and_history_say_asks_sold_or_both(admin, stub_pricing):  # noqa: F811
+    stub_pricing(StubSource())
+    asked = post_item(admin, data={"title": "Alien"}).headers["location"]
+    admin.post(f"{asked}/value", auth=AUTH)
+    side = admin.get("/").text.split('<aside class="side">')[1]
+    assert "Most valuable · asks" in side and "Shelf value over time · asks" in side
+    assert "· asks</span></h2>" in admin.get(asked).text
+    sold = post_item(admin, data={"title": "Heat"}).headers["location"]
+    admin.post(f"{sold}/sold", data={"prices": "50, 52"}, auth=AUTH)
+    side = admin.get("/").text.split('<aside class="side">')[1]
+    assert "Most valuable · asks and sold prices" in side
+    assert "Shelf value over time · asks and sold prices" in side
+    assert '<span class="muted small">sold</span>' in side
+    assert '<span class="muted small">ask</span>' in side
+    assert "· sold prices</span></h2>" in admin.get(sold).text

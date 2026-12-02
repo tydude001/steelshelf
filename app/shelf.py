@@ -6,7 +6,8 @@ own run of shelf with a plaque; the rest order one continuous shelf. The choice 
 `?sort=` and is remembered in a cookie, so a phone that picked "value" once
 comes back to it.
 
-`most_valuable` and `value_over_time` feed the side column beside the bookcase.
+`most_valuable` and `value_over_time` feed the side column beside the bookcase, and
+`basis` says whether figures like theirs are asks, sold prices or both.
 `spine_face` says which spine a case shows on the shelf, and `spine_check` why
 one needs the owner's eye on /review.
 
@@ -19,7 +20,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from app import present
-from app.pricing import current_worth
+from app.pricing import SOLD_SOURCES, current_worth
 from app.spine import SLIP_RATIO
 
 # key → (label on the chip, groups the shelf?)
@@ -156,6 +157,22 @@ def most_valuable(items: list[sqlite3.Row], n: int = 5) -> list[sqlite3.Row]:
     return sorted(priced, key=lambda it: (-it["latest_median"], sort_title(it["title"])))[:n]
 
 
+def basis(sources) -> str:
+    """What figures priced from these valuation sources are: asks, sold prices, or both."""
+    sold = {s in SOLD_SOURCES for s in sources}
+    if not sold:
+        return "no prices yet"
+    if len(sold) == 2:
+        return "asks and sold prices"
+    return "sold prices" if True in sold else "asks"
+
+
+def history_basis(history: list[sqlite3.Row], currency: str) -> str:
+    """The `basis` of every valuation counted at any point of `value_over_time`, not
+    only today's: a line that began on sales and ends on asks is made of both."""
+    return basis(v["source"] for _, worth in _walk(history, currency) for v in worth.values())
+
+
 def value_over_time(history: list[sqlite3.Row], currency: str) -> list[tuple[str, float]]:
     """The shelf's total after each day that had a fetch, as (last stamp that day, total).
 
@@ -165,7 +182,8 @@ def value_over_time(history: list[sqlite3.Row], currency: str) -> list[tuple[str
     item out, and a sold price holds against later asks until it ages out. Days are
     local.
     """
-    return [(stamp, round(sum(worth.values()), 2)) for stamp, worth in _walk(history, currency)]
+    return [(stamp, round(sum(v["median"] for v in worth.values()), 2))
+            for stamp, worth in _walk(history, currency)]
 
 
 def paid_over_time(history: list[sqlite3.Row], currency: str,
@@ -177,10 +195,11 @@ def paid_over_time(history: list[sqlite3.Row], currency: str,
             for stamp, worth in _walk(history, currency)]
 
 
-def _walk(history, currency: str) -> list[tuple[str, dict[int, float]]]:
-    """(last stamp that day, {item: what it was worth then}) after each day with a fetch."""
+def _walk(history, currency: str) -> list[tuple[str, dict[int, sqlite3.Row]]]:
+    """(last stamp that day, {item: the valuation it was worth then}) after each day with
+    a fetch."""
     seen: dict[int, list] = {}  # item → its valuations so far, newest first
-    days: dict[str, tuple[str, dict[int, float]]] = {}
+    days: dict[str, tuple[str, dict[int, sqlite3.Row]]] = {}
     for v in history:
         if v["currency"] != currency:
             continue
@@ -189,7 +208,7 @@ def _walk(history, currency: str) -> list[tuple[str, dict[int, float]]]:
         for item_id, vals in seen.items():
             w = current_worth(vals, v["fetched_at"])
             if w is not None:
-                worth[item_id] = w["median"]
+                worth[item_id] = w
         days[present.local_date(v["fetched_at"])] = (v["fetched_at"], worth)
     return list(days.values())
 

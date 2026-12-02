@@ -143,7 +143,7 @@
 <aside class="side">
   {% if top %}
   <section class="tile valuable">
-    <h2 class="k">Most valuable</h2>
+    <h2 class="k">Most valuable · {{ top_basis }}</h2>
     <ol>
       {% for it in top %}
       <li><a href="/items/{{ it.id }}">
@@ -151,7 +151,8 @@
         {% else %}<span class="swatch c{{ it.id % 10 }}"{% if it.spine_color %} style="--tone: {{ it.spine_color }}"{% endif %}></span>{% endif %}
         <span class="name"><strong>{{ it.title }}</strong>
           <span class="muted small">{{ it.retailer or it.edition or it.format or "" }}</span></span>
-        <span class="display price">{{ it.latest_median | money(it.latest_currency) }}</span>
+        <span class="worth"><span class="display price">{{ it.latest_median | money(it.latest_currency) }}</span>
+          {% if top_basis == "asks and sold prices" %}<span class="muted small">{{ "sold" if it.latest_source in sold_sources else "ask" }}</span>{% endif %}</span>
       </a></li>
       {% endfor %}
     </ol>
@@ -159,11 +160,7 @@
   {% endif %}
   {% if over_time %}
   <section class="tile">
-    <div class="tile-head">
-      <h2 class="k">Shelf value over time</h2>
-      {% if over_time.points | length > 1 %}{% set d = over_time.last.value - over_time.first.value %}
-      <span class="small {{ 'up' if d >= 0 else 'down' }}">{{ "+" if d >= 0 }}{{ d | money(main.currency) }}</span>{% endif %}
-    </div>
+    <h2 class="k">Shelf value over time · {{ over_time_basis }}</h2>
     {{ charts.line(over_time, "Shelf value over time", marks=marks, cur=main.currency, names=("Value", "Paid")) }}
     {% if over_time.beside and over_time.points | length > 1 %}
     <span class="sub">Paid counts the cases the value does: a case bought lifts both lines, a

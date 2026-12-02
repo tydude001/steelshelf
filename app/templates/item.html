@@ -241,7 +241,7 @@ the case.</p>{% endif %}
 
 {% if valuations %}
 <section class="card history">
-  <h2>History</h2>
+  <h2>History{% if chart %} <span class="muted small">· {{ chart_basis }}</span>{% endif %}</h2>
   {% if chart %}
   {% set c = chart %}
   {{ charts.line(c, "Price history", cur=(latest or valuations[0]).currency, places=2) }}

@@ -2,7 +2,8 @@
    labelled), the first value and the first and last days. One point is a dot.
    `marks` maps a local day to a class for its dot: 'partial', a monthly re-price
    that stopped short, is drawn hollow. With `cur` the values are money, to `places`.
-   `names` labels the two lines at their ends, when a second one is drawn beside. #}
+   `names` labels the two lines in a key under the chart, when a second one is drawn
+   beside: labels at the line ends collide when the two run close. #}
 {% macro amount(v, fmt, cur, places) %}{% if cur %}{{ v | money(cur, places) }}{% else %}{{ fmt.format(v) }}{% endif %}{% endmacro %}
 {% macro line(c, label, fmt="{:.0f}", marks={}, cur=none, places=0, names=none) %}
 {% set two = names and c.beside and c.points | length > 1 %}
@@ -12,10 +13,7 @@
   {% if c.beside and c.points | length > 1 %}<polyline class="trend beside" points="{{ c.beside_polyline }}"/>{% endif %}
   {% if c.points | length > 1 %}<polyline class="trend" points="{{ c.polyline }}"/>{% endif %}
   {% for p in c.points %}{% set mark = marks.get(p.stamp | local_date) %}<circle class="dot{% if loop.last %} last{% endif %}{% if mark %} {{ mark }}{% endif %}" cx="{{ p.x }}" cy="{{ p.y }}" r="{{ 5 if loop.last or mark == 'partial' else 3.5 }}"/>{% endfor %}
-  {% if two %}
-  <text class="value" x="{{ c.last.x }}" y="{{ c.last.y - 11 }}" text-anchor="end">{{ names[0] }} {{ amount(c.last.value, fmt, cur, places) }}</text>
-  <text class="value beside" x="{{ c.beside[-1].x }}" y="{{ c.beside[-1].y - 7 }}" text-anchor="end">{{ names[1] }} {{ amount(c.beside[-1].value, fmt, cur, places) }}</text>
-  {% else %}
+  {% if not two %}
   <text class="value" x="{{ c.last.x }}" y="{{ c.last.y - 11 }}" text-anchor="middle">{{ amount(c.last.value, fmt, cur, places) }}</text>
   {% endif %}
   {% if c.points | length > 1 %}
@@ -24,4 +22,10 @@
   {% endif %}
   <text class="label" x="{{ c.last.x }}" y="{{ c.height - 4 }}" text-anchor="middle">{{ c.last.stamp | short_day }}</text>
 </svg>
+{% if two %}
+<div class="chart-key">
+  <span><i></i>{{ names[0] }} {{ amount(c.last.value, fmt, cur, places) }}</span>
+  <span class="beside"><i></i>{{ names[1] }} {{ amount(c.beside[-1].value, fmt, cur, places) }}</span>
+</div>
+{% endif %}
 {% endmacro %}

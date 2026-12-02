@@ -42,7 +42,14 @@ shelf from 960px
 time — the total after each day with a fetch, walked from every valuation the
 way the total is summed, so a fetch that found nothing drops its item there
 too — with, dashed beside it, what was paid for the cases that total counts:
-buying a case lifts both lines, a price that rose lifts only the value.
+buying a case lifts both lines, a price that rose lifts only the value. A key
+under the chart carries the two latest figures, since labels at the line ends
+collide, and no change figure sits in its corner: the gain is the headline's.
+
+The five most valuable, the chart and the item page's price history each say in
+their heading whether they are asks, sold prices or both (`shelf.basis`), read
+from the sources of the valuations shown — for the chart, every one counted at
+any point. In a mixed top five each row also says ask or sold.
 
 ## Spines
 

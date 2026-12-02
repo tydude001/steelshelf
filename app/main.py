@@ -538,6 +538,7 @@ def index(request: Request, sort: str | None = None, q: str = ""):
     matched = shelf.search(items, q)
     # No match still shows the bookcase: one empty run of shelf, not a blank page.
     shelves = shelf.shelve(matched, order) if matched else [shelf.Shelf(None)]
+    top = shelf.most_valuable(items)
     response = TEMPLATES.TemplateResponse(
         request, "index.html",
         {"items": items, "shelves": shelves, "sort": order, "q": q, "n_matched": len(matched),
@@ -545,8 +546,9 @@ def index(request: Request, sort: str | None = None, q: str = ""):
          "floor": floor, "kinds": _price_kinds(items), "n_review": n_review,
          "basis": _basis(items),
          "biggest": shelf.shelve(items, "label")[0] if items else None,
-         "top": shelf.most_valuable(items),
+         "top": top, "top_basis": _basis(top),
          "over_time": _over_time(items, history, floor),
+         "over_time_basis": shelf.history_basis(history, floor[0]["currency"]) if floor else None,
          "marks": marks, "reprice": status},
     )
     if chosen and chosen != remembered:
@@ -818,10 +820,7 @@ def _price_kinds(items) -> dict[str, int]:
 
 def _basis(items) -> str:
     """What the shelf total is made of: asks, sold prices, or both."""
-    sold = {it["latest_source"] in SOLD_SOURCES for it in items
-            if it["latest_median"] is not None}
-    return {frozenset({False}): "asks", frozenset({True}): "sold prices"}.get(
-        frozenset(sold), "asks and sold prices" if sold else "no prices yet")
+    return shelf.basis(it["latest_source"] for it in items if it["latest_median"] is not None)
 
 
 def _shelf_floor(items) -> list[dict]:
@@ -1274,6 +1273,7 @@ def item_page(request: Request, item_id: int, error: str | None = None,
                 "sale" if shown["source"] in SOLD_SOURCES else "listing", shown["matched"]),
             "chart": present.line([(v["fetched_at"], v["median"]) for v in reversed(valuations)
                                    if v["median"] is not None]),
+            "chart_basis": shelf.basis(v["source"] for v in valuations if v["median"] is not None),
         }
     return TEMPLATES.TemplateResponse(request, "item.html", ctx)
 
