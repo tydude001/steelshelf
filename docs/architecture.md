@@ -22,7 +22,8 @@ decisions are in [identification.md](identification.md) and
     made on first request when missing. Drafts — photos held for review,
     `PHOTO_DIR/_drafts/<token>/` — are pruned after a day unless queued.
   - `spine.py` — finds the case in a spine photo, cuts it, and judges whether
-    its print reads at shelf size.
+    its print reads at shelf size. Pillow only: numpy is a test dependency, kept
+    out of the image (it was ~70 MB of it).
   - `reprice.py` — the monthly re-price: when it is due, the run, its log.
   - `film.py` — TMDB by title: the main genre and the director.
   - `barcode.py` — zxing-cpp decode of the UPC off the photos.
@@ -101,3 +102,11 @@ decisions are in [identification.md](identification.md) and
   dates it the way it dates a screenshot.
 - `Dockerfile`, `docker-compose.yml`, `docker-compose.demo.yml`,
   `requirements*.txt`, `.env.example`.
+
+## Stack
+
+Python stays. The app's slow steps wait on the vision model, SerpApi and TMDB,
+off the request path, so a faster language would only wait faster; a Rust
+rewrite was weighed and declined on 2026-12-20. The image is ~233 MB and the
+process ~90 MiB resident. pip stays in it too: it comes in the `python:3.12-slim`
+base layer, so uninstalling it in a later layer would save nothing.
