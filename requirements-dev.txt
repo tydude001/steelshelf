@@ -3,3 +3,5 @@
 # The app itself runs in Docker; these are for running the test suite locally.
 pytest==9.1.1
 ruff==0.15.22
+# Builds the test suite's fixture photos; the app does not use it.
+numpy==2.3.3

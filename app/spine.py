@@ -16,13 +16,14 @@ hand under a case's foot can come along in the crop; the crop editor fixes both.
 
 import io
 import json
+import math
+from array import array
 from dataclasses import asdict, dataclass
 
-import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageMath, ImageOps, ImageStat
 
 WORK_H = 640  # detection runs on the photo scaled to this height
-ANGLES = np.arange(-8.0, 8.01, 0.5)  # tilt searched, degrees
+ANGLES = [-8.0 + 0.5 * i for i in range(33)]  # tilt searched, degrees
 # A case's spine face is 1:14 and a slipcover's about 1:5; outside these it is not one.
 MIN_RATIO, MAX_RATIO = 0.04, 0.26
 SLIP_RATIO = 0.16  # wider than this: shot in its slipcover
@@ -92,55 +93,117 @@ def frame(img: Image.Image, turns: int, angle: float) -> Image.Image:
     return img
 
 
-def _grad(gray: np.ndarray, axis: int) -> np.ndarray:
-    g = np.abs(np.diff(gray, axis=axis))
-    return np.pad(g, ((0, 1), (0, 0)) if axis == 0 else ((0, 0), (0, 1)))
+# The detector works on Pillow "F" (float) images and plain lists, so the image needs
+# no numpy. Pixel values are whole numbers, so gradients, medians and percentiles
+# come out as they did when it was tuned with numpy.
 
 
-def _peaks(profile: np.ndarray, spread: int) -> np.ndarray:
+def _grad(gray: Image.Image, axis: int) -> Image.Image:
+    """|difference| between neighbours down (axis 0) or across (axis 1); the last row
+    or column, which has no neighbour, is zero."""
+    w, h = gray.size
+    out = Image.new("F", (w, h), 0.0)
+    if axis == 0 and h > 1:
+        a, b = gray.crop((0, 1, w, h)), gray.crop((0, 0, w, h - 1))
+    elif axis == 1 and w > 1:
+        a, b = gray.crop((1, 0, w, h)), gray.crop((0, 0, w - 1, h))
+    else:
+        return out
+    out.paste(ImageMath.lambda_eval(lambda e: abs(e["a"] - e["b"]), a=a, b=b), (0, 0))
+    return out
+
+
+def _col_sums(img: Image.Image) -> list[float]:
+    w, h = img.size
+    return [v * h for v in array("f", img.resize((w, 1), Image.BOX).tobytes())]
+
+
+def _row_sums(img: Image.Image) -> list[float]:
+    w, h = img.size
+    return [v * w for v in array("f", img.resize((1, h), Image.BOX).tobytes())]
+
+
+def _rows(img: Image.Image) -> list[array]:
+    w = img.width
+    data = array("f", img.tobytes())
+    return [data[y * w: (y + 1) * w] for y in range(img.height)]
+
+
+def _median(values) -> float:
+    s = sorted(values)
+    n = len(s)
+    return float(s[n // 2]) if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def _percentile(values, q: float) -> float:
+    """numpy's default (linear) percentile."""
+    s = sorted(values)
+    pos = (len(s) - 1) * q / 100
+    i = math.floor(pos)
+    if i + 1 >= len(s):
+        return float(s[i])
+    return s[i] + (s[i + 1] - s[i]) * (pos - i)
+
+
+def _box_mean(profile: list[float], k: int) -> list[float]:
+    """The mean over a centred window of k (odd), zeros beyond the ends: numpy's
+    convolve(profile, ones(k) / k, mode="same")."""
+    pre = [0.0]
+    for v in profile:
+        pre.append(pre[-1] + v)
+    n, r = len(profile), k // 2
+    return [(pre[min(n, i + r + 1)] - pre[max(0, i - r)]) / k for i in range(n)]
+
+
+def _peaks(profile: list[float], spread: int) -> list[float]:
     """The profile less its local mean: straight edges stand out, texture sinks."""
-    k = np.ones(spread) / spread
-    return profile - np.convolve(profile, k, mode="same")
+    return [p - m for p, m in zip(profile, _box_mean(profile, spread))]
 
 
-def _gray(img: Image.Image) -> np.ndarray:
-    return np.asarray(img.convert("L").filter(ImageFilter.BoxBlur(1)), dtype=np.float32)
+def _gray(img: Image.Image) -> Image.Image:
+    return img.convert("L").filter(ImageFilter.BoxBlur(1)).convert("F")
 
 
 def _tilt(img: Image.Image) -> float:
     """The tilt that makes the frame's long vertical edges straightest: the column sums
     of the horizontal gradient peak hardest where a straight edge runs the height."""
     best = (-1.0, 0.0)
-    h = img.height
-    rows = slice(int(h * 0.1), int(h * 0.9))
+    w, h = img.size
+    rows = (0, int(h * 0.1), w, int(h * 0.9))
     for a in ANGLES:
-        g = _grad(_gray(img.rotate(float(a), resample=Image.BILINEAR)), 1)[rows]
-        prof = _peaks(g.sum(axis=0), 25)
-        score = float(np.sort(prof)[-2:].sum())  # the two strongest edges
+        g = _grad(_gray(img.rotate(a, resample=Image.BILINEAR)), 1).crop(rows)
+        prof = _peaks(_col_sums(g), 25)
+        score = sum(sorted(prof)[-2:])  # the two strongest edges
         if score > best[0]:
-            best = (score, float(a))
+            best = (score, a)
     return best[1]
 
 
-def _texture(img: Image.Image) -> np.ndarray:
+def _texture(img: Image.Image) -> Image.Image:
     """Local roughness: the vertical gradient of the unblurred frame, which carpet and
     table grain are full of and a case's face, running top to bottom, is not."""
-    return _grad(np.asarray(img.convert("L"), dtype=np.float32), 0)
+    return _grad(img.convert("L").convert("F"), 0)
 
 
-def _ground(img: Image.Image) -> np.ndarray:
-    """Per pixel, whether it looks like what the case lies on: within two spreads of the
-    colour down both sides of the frame, above where a hand holds it."""
-    a = np.asarray(img, dtype=np.float32)
-    h, w = a.shape[:2]
+def _ground(img: Image.Image) -> Image.Image:
+    """Per pixel, whether it looks like what the case lies on (255) or not (0): within
+    two spreads of the colour down both sides of the frame, above where a hand holds it."""
+    w, h = img.size
     m = max(4, w // 10)
-    sides = np.concatenate([a[int(h * 0.05): int(h * 0.6), :m],
-                            a[int(h * 0.05): int(h * 0.6), -m:]], axis=1).reshape(-1, 3)
-    mean, spread = sides.mean(axis=0), sides.std(axis=0) + 4.0
-    return (np.abs(a - mean) < 2 * spread).all(axis=2)
+    y0, y1 = int(h * 0.05), int(h * 0.6)
+    left = ImageStat.Stat(img.crop((0, y0, m, y1)))
+    right = ImageStat.Stat(img.crop((w - m, y0, w, y1)))
+    n = left.count[0] + right.count[0]
+    masks = []
+    for c, band in enumerate(img.split()):
+        mean = (left.sum[c] + right.sum[c]) / n
+        var = (left.sum2[c] + right.sum2[c]) / n - mean * mean
+        lim = 2 * (math.sqrt(max(0.0, var)) + 4.0)
+        masks.append(band.point(lambda v, mean=mean, lim=lim: 255 if abs(v - mean) < lim else 0))
+    return ImageChops.darker(ImageChops.darker(masks[0], masks[1]), masks[2])
 
 
-def _runs(smooth: np.ndarray, gap: int) -> list[tuple[int, int]]:
+def _runs(smooth: list[bool], gap: int) -> list[tuple[int, int]]:
     """Runs of True, joining runs split by `gap` or fewer False (a line of print)."""
     runs: list[list[int]] = []
     for x, v in enumerate(smooth):
@@ -153,40 +216,43 @@ def _runs(smooth: np.ndarray, gap: int) -> list[tuple[int, int]]:
     return [(a, b + 1) for a, b in runs]
 
 
-def _snap(edge: np.ndarray, x: int, reach: int) -> int:
+def _snap(edge: list[float], x: int, reach: int) -> int:
     """The strongest edge within `reach` of x."""
     lo, hi = max(0, x - reach), min(len(edge), x + reach + 1)
-    return lo + int(np.argmax(edge[lo:hi]))
+    return max(range(lo, hi), key=edge.__getitem__)
 
 
 def _edges(img: Image.Image) -> tuple[int, int] | None:
     """The case's left and right edge columns in a straightened frame: the widest
     smooth run of columns that is case-shaped, snapped to the edges beside it."""
     w, h = img.size
-    rows = slice(int(h * 0.08), int(h * 0.55))
-    prof = np.median(_texture(img)[rows], axis=0)
+    rows = (0, int(h * 0.08), w, int(h * 0.55))
+    tex = array("f", _texture(img).crop(rows).tobytes())
+    prof = [_median(tex[x::w]) for x in range(w)]
     margin = max(4, w // 10)
-    rough = float(np.median(np.concatenate([prof[:margin], prof[-margin:]])))
-    case = (prof < rough * SMOOTH) | (_ground(img)[rows].mean(axis=0) < GROUND)
+    rough = _median(prof[:margin] + prof[-margin:])
+    ground = _ground(img).crop(rows).tobytes()
+    n = rows[3] - rows[1]
+    case = [p < rough * SMOOTH or sum(ground[x::w]) / 255 / n < GROUND
+            for x, p in enumerate(prof)]
     runs = [r for r in _runs(case, max(1, w // 24))
             if MIN_RATIO * h * 0.7 <= r[1] - r[0] <= MAX_RATIO * h * 1.1]
     if not runs:
         return None
     run = max(runs, key=lambda r: r[1] - r[0])
-    edge = _grad(_gray(img), 1)[rows].sum(axis=0)
+    edge = _col_sums(_grad(_gray(img), 1).crop(rows))
     reach = max(2, (run[1] - run[0]) // 8)
     return _snap(edge, run[0], reach), _snap(edge, run[1] - 1, reach)
 
 
-def _best_segment(smooth: np.ndarray) -> tuple[int, int]:
+def _best_segment(smooth: list[bool]) -> tuple[int, int]:
     """The stretch with the most smooth rows net of rough ones (a rough row costs two):
     the case, with a line of print inside it, rather than a lucky patch of carpet."""
-    score = np.where(smooth, 1.0, -2.0)
     best, cur, start, span = 0.0, 0.0, 0, (0, len(smooth))
-    for y, v in enumerate(score):
+    for y, v in enumerate(smooth):
         if cur <= 0:
             cur, start = 0.0, y
-        cur += v
+        cur += 1.0 if v else -2.0
         if cur > best:
             best, span = cur, (start, y + 1)
     return span
@@ -198,15 +264,17 @@ def _ends(img: Image.Image, lo: int, hi: int) -> tuple[int, int]:
     of print across the middle of the face still counts as case."""
     w, h = img.size
     pad = max(2, (hi - lo) // 6)
-    cols = slice(lo + pad, max(lo + pad + 1, hi - pad))
-    tex = _texture(img)
-    prof = np.percentile(tex[:, cols], 20, axis=1)
-    outside = np.concatenate([tex[:, : max(1, lo - 10)], tex[:, min(w - 1, hi + 10):]], axis=1)
-    rough = float(np.median(np.percentile(outside, 20, axis=1)))
-    smooth = np.convolve(prof, np.ones(5) / 5, mode="same") < max(1.0, rough * SMOOTH_ROWS)
-    unlike = _ground(img)[:, cols].mean(axis=1) < GROUND
-    top, bot = _best_segment(smooth | unlike)
-    edge = _grad(_gray(img), 0)[:, cols].sum(axis=1)
+    c0, c1 = lo + pad, min(w, max(lo + pad + 1, hi - pad))
+    rows = _rows(_texture(img))
+    prof = [_percentile(r[c0:c1], 20) for r in rows]
+    left, right = max(1, lo - 10), min(w - 1, hi + 10)
+    rough = _median([_percentile(r[:left] + r[right:], 20) for r in rows])
+    smooth = [v < max(1.0, rough * SMOOTH_ROWS) for v in _box_mean(prof, 5)]
+    cw = c1 - c0
+    ground = _ground(img).crop((c0, 0, c1, h)).tobytes()
+    unlike = [sum(ground[y * cw: (y + 1) * cw]) / 255 / cw < GROUND for y in range(h)]
+    top, bot = _best_segment([s or u for s, u in zip(smooth, unlike)])
+    edge = _row_sums(_grad(_gray(img), 0).crop((c0, 0, c1, h)))
     reach = max(3, h // 50)
     return _snap(edge, top, reach), _snap(edge, bot - 1, reach)
 
@@ -259,14 +327,17 @@ SHELF_H = 172
 def reads(strip: Image.Image) -> bool:
     """Whether the spine's print is legible enough at shelf size to stand in for a title."""
     small = strip.resize((max(3, round(strip.width * SHELF_H / strip.height)), SHELF_H))
-    g = np.asarray(small.convert("L"), dtype=np.float32)
-    side = max(1, g.shape[1] // 6)
-    g = g[4:-4, side:-side]
-    if g.size == 0:
+    g = small.convert("L")
+    side = max(1, g.width // 6)
+    w, h = g.width - 2 * side, g.height - 8
+    if w < 1 or h < 1:
         return False
-    edges = np.concatenate([np.abs(np.diff(g, axis=1)).ravel(),
-                            np.abs(np.diff(g, axis=0)).ravel()])
-    return float((edges > 30).mean()) >= READS_EDGES
+    px = g.crop((side, 4, side + w, 4 + h)).tobytes()
+    across = sum(abs(px[i + 1] - px[i]) > 30
+                 for y in range(h) for i in range(y * w, (y + 1) * w - 1))
+    down = sum(abs(px[i + w] - px[i]) > 30 for i in range((h - 1) * w))
+    total = h * (w - 1) + (h - 1) * w
+    return total > 0 and (across + down) / total >= READS_EDGES
 
 
 def strip_jpeg(strip: Image.Image) -> bytes:
